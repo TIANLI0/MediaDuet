@@ -8,6 +8,7 @@ Remote controls, automatic pause and resume, and synced lyrics.</p>
   <a href="https://github.com/TIANLI0/MediaDuet/releases/latest"><strong>Download</strong></a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="https://tianli0.github.io/MediaDuet/">Website</a> ·
+  <a href="https://tianli-shop.fourthwall.com/">♥ Sponsor</a> ·
   <a href="README.md">中文</a>
 </p>
 

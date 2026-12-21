@@ -9,6 +9,7 @@
   <a href="#快速开始">快速开始</a> ·
   <a href="docs/usage.md">使用指南</a> ·
   <a href="https://tianli0.github.io/MediaDuet/">官网</a> ·
+  <a href="https://tianli-shop.fourthwall.com/">♥ 赞助开发者</a> ·
   <a href="README.en.md">English</a>
 </p>
 
