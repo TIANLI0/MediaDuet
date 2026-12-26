@@ -84,7 +84,7 @@ public:
         ConnMode mode = ConnMode::Auto;
         int64_t switchBackDelayMs = 10'000;
         int64_t btBackoffBaseMs = 2'000, btBackoffMaxMs = 60'000;
-        // Bluetooth back-off cap while a LAN link is up: each attempt pages the phone.
+        // Also used in Auto when RFCOMM opens repeatedly but the phone app stays silent.
         int64_t btStandbyBackoffMaxMs = 10 * 60'000;
         int64_t lanBackoffBaseMs = 1'000, lanBackoffMaxMs = 30'000;
         int64_t pingActiveMs = 15'000, pingIdleMs = 60'000, pingSecondaryMs = 120'000;
@@ -185,6 +185,9 @@ private:
         bool userDisconnected = false;
         bool revoked = false;
         bool btPresent = false;
+        int btHandshakeTimeouts = 0;
+        int btStandbyDialFailures = 0; // Consecutive socket failures while LAN is authenticated.
+        int64_t btPresenceRetryAt = 0; // Earliest time an ACL event can expedite another retry.
         int authFailures = 0;
         std::vector<LanEndpoint> mdns;     // currently announced via DNS-SD (newest first)
         std::vector<LanEndpoint> reported; // from the phone's transport.info
@@ -230,6 +233,8 @@ private:
     void evaluateAll();
     void evaluate(Peer& p);
     void attempt(Peer& p, TransportKind k);
+    static void resetBluetoothBackoff(Peer& p);
+    int64_t bluetoothBackoffMaxMs(const Peer& p) const;
     void scheduleRetry(Peer& p, Slot& s);
     void onConnUp(Peer& p, Slot& s, Connection& c, const SessionClient::Established& est);
     void onConnClosed(const std::string& peerId, TransportKind k, uint64_t connId, const std::string& reason,

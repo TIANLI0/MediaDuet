@@ -277,8 +277,8 @@
     <PRIResource Include="Strings\zh-CN\Resources.resw" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="Microsoft.Windows.CppWinRT" Version="3.0.260818.1" />
-    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.2705" />
+    <PackageReference Include="Microsoft.Windows.CppWinRT" Version="3.1.261203.4" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.3231" />
     <PackageReference Include="Microsoft.Windows.ImplementationLibrary" Version="1.0.260126.7" />
     <!-- Windows App SDK 2.5.1 components (the Microsoft.WindowsAppSDK metapackage also pulls the AI/ML/
          Search/Widgets components, which would add ~150 MB to the self-contained output). -->

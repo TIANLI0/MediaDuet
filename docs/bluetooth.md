@@ -40,15 +40,24 @@ the Android app on a physical device (the emulator has no Bluetooth) — see
 | Event | Source | Effect |
 |-------|--------|--------|
 | Adapter radio on/off | `Windows.Devices.Radios.Radio.StateChanged` | BT attempts start/stop; BT links closed when off |
-| Phone ACL connected | `BluetoothDevice.ConnectionStatusChanged` | immediate RFCOMM attempt, back-off reset |
+| Phone ACL connected | `BluetoothDevice.ConnectionStatusChanged` | may bring an idle retry forward once per back-off cap, preserving failures |
+| Android listener interrupted | RFCOMM `accept()` or registration failure | report the error and retry registration after 2 s, doubling up to 60 s while Bluetooth and permission are available |
 | DNS-SD service found/removed | `DeviceWatcher` | immediate LAN attempt (also while other addresses are still connecting) |
 | Subnet scan found a paired phone | `LanDiscovery` (devices page open, or the phone missing ≥ 30 s) | immediate LAN attempt |
 | Network changed | `NetworkInformation.NetworkStatusChanged` | LAN probe + DNS-SD restart |
 | Phone said `bye {user_disconnect}` | protocol | long back-off (≈ 60 s) |
 | `error {not_paired}` | protocol | pairing removed, no more attempts |
 
-Otherwise exponential back-off with ±20 % jitter (BT 2 s → 60 s, LAN 1 s → 30 s).
-While a LAN link is up, the Bluetooth cap is 10 min; losing LAN resets it.
+Before service discovery Windows checks that the phone is still paired. Bluetooth
+retries start at 2 s and normally cap at 60 s. LAN retries run from 1 s to 30 s.
+Both use ±20 % jitter. In Auto mode, three unanswered Bluetooth handshakes raise
+the cap to 10 min. A newly authenticated LAN session can bring forward one probe.
+
+While LAN is up, the Bluetooth cap is also 10 min. Three consecutive failures to
+open the standby transport pause further Bluetooth attempts to avoid repeated OS
+pairing prompts. Losing the working LAN session, reconnecting manually, changing
+mode or cycling the PC radio allows another attempt. Bluetooth-only mode keeps
+its normal retry interval. Neither app removes or recreates an OS bond.
 
 ## Quiet standby
 

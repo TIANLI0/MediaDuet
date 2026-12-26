@@ -12,6 +12,8 @@ constexpr int64_t kStableLifetimeMs = 30'000;     // a link that lived this long
 constexpr int64_t kFlapWindowMs = 10 * 60'000;
 constexpr int64_t kMaxStabilityMs = 5 * 60'000;
 constexpr int kMaxAuthFailures = 3;
+constexpr int kSilentBtHandshakes = 3;
+constexpr int kMaxStandbyDialFailures = 3;
 } // namespace
 
 std::string LanEndpoint::str() const {
@@ -303,7 +305,8 @@ void ConnectionManager::setPeers(std::vector<PeerRecord> peers) {
         if (keyChanged) {
             p->revoked = false;
             p->authFailures = 0;
-            p->bt.failures = p->lan.failures = 0;
+            resetBluetoothBackoff(*p);
+            p->lan.failures = 0;
             if (p->bt.conn) p->bt.conn->close("re-paired");
             if (p->lan.conn) p->lan.conn->close("re-paired");
             closePending(p->lan, "re-paired");
@@ -322,6 +325,8 @@ void ConnectionManager::setMode(ConnMode mode) {
                 s->retry.cancel();
                 if (s->conn) s->conn->close("transport disabled by mode");
                 closePending(*s, "transport disabled by mode");
+            } else if (s->kind == TransportKind::Bluetooth) {
+                resetBluetoothBackoff(*p);
             } else {
                 s->failures = 0;
             }
@@ -351,8 +356,7 @@ void ConnectionManager::onBluetoothRadio(bool on) {
     btRadio_ = on;
     log::info("link", "bluetooth radio {}", on ? "on" : "off");
     for (auto& [id, p] : peers_) {
-        p->bt.retry.cancel();
-        p->bt.failures = 0;
+        resetBluetoothBackoff(*p);
         if (!on && p->bt.conn) p->bt.conn->close("bluetooth turned off");
     }
     evaluateAll();
@@ -364,11 +368,16 @@ void ConnectionManager::onPeerBluetoothPresence(const std::string& peerId, bool 
     if (!p) return;
     bool rising = connected && !p->btPresent;
     p->btPresent = connected;
-    if (rising) {
+    // Our own RFCOMM dial can raise the ACL before the phone app has answered.
+    // Even a delayed notification may only shorten an idle wait, never erase failures.
+    if (!rising || p->bt.connecting || p->bt.conn) return;
+    if (p->bt.retry.active()) {
+        int64_t now = sched_.nowMs();
+        if (now < p->btPresenceRetryAt) return;
+        p->btPresenceRetryAt = now + bluetoothBackoffMaxMs(*p);
         p->bt.retry.cancel();
-        p->bt.failures = 0;
-        evaluate(*p);
     }
+    evaluate(*p);
 }
 
 void ConnectionManager::onLanEndpoint(const std::string& peerId, const LanEndpoint& ep, bool available) {
@@ -415,10 +424,9 @@ void ConnectionManager::connectNow(const std::string& peerId) {
     if (!p) return;
     p->userDisconnected = false;
     p->revoked = false;
-    for (Slot* s : {&p->bt, &p->lan}) {
-        s->retry.cancel();
-        s->failures = 0;
-    }
+    resetBluetoothBackoff(*p);
+    p->lan.retry.cancel();
+    p->lan.failures = 0;
     evaluate(*p);
     listener_.onStatusChanged();
 }
@@ -452,7 +460,7 @@ void ConnectionManager::evaluate(Peer& p) {
     for (Slot* s : {&p.bt, &p.lan}) {
         if (!allowed(s->kind) || s->conn || s->connecting || s->retry.active()) continue;
         if (s->kind == TransportKind::Bluetooth) {
-            if (!btRadio_ || p.rec.btAddress == 0) continue;
+            if (!btRadio_ || p.rec.btAddress == 0 || p.btStandbyDialFailures >= kMaxStandbyDialFailures) continue;
             attempt(p, s->kind);
         } else {
             if (!s->dialing.empty() || lanCandidates(p).empty()) continue;
@@ -482,10 +490,18 @@ void ConnectionManager::attempt(Peer& p, TransportKind k) {
             log::info("link", "{} connect to {} failed: {}", toString(k), p->rec.name, err);
             p->lastError = err;
             ++s.failures;
-            scheduleRetry(*p, s);
+            // A secure socket attempt can itself open the phone's system pairing dialog.
+            // Once LAN is carrying the session, stop asking after repeated dial failures.
+            if (k == TransportKind::Bluetooth && p->lan.conn && p->lan.conn->state() == Connection::State::Up &&
+                ++p->btStandbyDialFailures >= kMaxStandbyDialFailures) {
+                log::info("link", "pausing Bluetooth retries for {} while LAN is connected", p->rec.name);
+            } else {
+                scheduleRetry(*p, s);
+            }
             listener_.onStatusChanged();
             return;
         }
+        if (k == TransportKind::Bluetooth) p->btStandbyDialFailures = 0;
         if (p->revoked || p->userDisconnected || !allowed(k) || otherPeerActive(*p) || s.conn ||
             (k == TransportKind::Bluetooth && !btRadio_)) {
             t->close();
@@ -523,13 +539,27 @@ void ConnectionManager::attempt(Peer& p, TransportKind k) {
     listener_.onStatusChanged();
 }
 
+void ConnectionManager::resetBluetoothBackoff(Peer& p) {
+    p.bt.retry.cancel();
+    p.bt.failures = 0;
+    p.btHandshakeTimeouts = 0;
+    p.btStandbyDialFailures = 0;
+    p.btPresenceRetryAt = 0;
+}
+
+int64_t ConnectionManager::bluetoothBackoffMaxMs(const Peer& p) const {
+    // An open socket with no session response is common during deep sleep. In Auto
+    // a returning LAN session can wake us early. Bluetooth-only needs regular probes.
+    bool standby = p.lan.conn && p.lan.conn->state() == Connection::State::Up;
+    if (standby || (cfg_.mode == ConnMode::Auto && p.btHandshakeTimeouts >= kSilentBtHandshakes))
+        return std::max(cfg_.btBackoffMaxMs, cfg_.btStandbyBackoffMaxMs);
+    return cfg_.btBackoffMaxMs;
+}
+
 void ConnectionManager::scheduleRetry(Peer& p, Slot& s) {
     if (p.revoked || p.userDisconnected || !allowed(s.kind)) return;
     int64_t base = s.kind == TransportKind::Bluetooth ? cfg_.btBackoffBaseMs : cfg_.lanBackoffBaseMs;
-    int64_t cap = s.kind == TransportKind::Bluetooth ? cfg_.btBackoffMaxMs : cfg_.lanBackoffMaxMs;
-    // Only a standby while LAN carries the link; losing LAN resets this (onConnClosed).
-    if (s.kind == TransportKind::Bluetooth && p.lan.conn && p.lan.conn->state() == Connection::State::Up)
-        cap = std::max(cap, cfg_.btStandbyBackoffMaxMs);
+    int64_t cap = s.kind == TransportKind::Bluetooth ? bluetoothBackoffMaxMs(p) : cfg_.lanBackoffMaxMs;
     if (p.authFailures >= kMaxAuthFailures) base = cap;
     int shift = std::clamp(s.failures - 1, 0, 16);
     int64_t delay = std::min(cap, base << shift);
@@ -557,6 +587,11 @@ void ConnectionManager::onConnUp(Peer& p, Slot& s, Connection& c, const SessionC
     }
     s.upSince = sched_.nowMs();
     p.authFailures = 0;
+    // An authenticated LAN session is evidence the phone app has woken up. Give
+    // a sleeping Bluetooth standby one early probe without restarting its back-off.
+    bool probeStandby = s.kind == TransportKind::Lan && p.btHandshakeTimeouts >= kSilentBtHandshakes &&
+                        p.bt.retry.active();
+    p.btHandshakeTimeouts = 0;
     if (s.kind == TransportKind::Lan && s.currentEp) {
         auto& info = p.eps[s.currentEp->str()];
         info.lastUp = s.upSince;
@@ -591,6 +626,10 @@ void ConnectionManager::onConnUp(Peer& p, Slot& s, Connection& c, const SessionC
             q->bt.retry.cancel();
             q->lan.retry.cancel();
         }
+    if (probeStandby) {
+        p.bt.retry.cancel();
+        evaluate(p);
+    }
     listener_.onStatusChanged();
 }
 
@@ -901,15 +940,15 @@ void ConnectionManager::onConnClosed(const std::string& peerId, TransportKind k,
         return;
     }
     if (code == "auth_failed") ++p->authFailures;
+    if (k == TransportKind::Bluetooth && !wasUp && code == "timeout") ++p->btHandshakeTimeouts;
     if (!reason.empty() && reason != "disconnected by user") p->lastError = reason;
-    if (k == TransportKind::Lan && wasUp) p->lanDrops.push_back(sched_.nowMs());
-    if (k == TransportKind::Lan && !p->bt.conn && p->bt.retry.active()) {
-        // Bluetooth may be in its long standby back-off: it is needed now.
-        p->bt.retry.cancel();
-        p->bt.failures = 0;
+    if (k == TransportKind::Lan && wasUp) {
+        p->lanDrops.push_back(sched_.nowMs());
+        // Only losing a working LAN link makes a standby urgently needed.
+        if (p->bt.retry.active() || p->btStandbyDialFailures > 0) resetBluetoothBackoff(*p);
     }
     if (s.peerAskedBackoff) {
-        // The phone user disconnected on purpose: retry rarely (presence events still reset this).
+        // The phone user disconnected on purpose: retry rarely.
         s.failures = 8;
         s.peerAskedBackoff = false;
     } else if (wasUp && lived >= kStableLifetimeMs) {

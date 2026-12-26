@@ -76,9 +76,10 @@ compiled into the product.
   at-most-once execution).
 * Switch-back to LAN is immediate if LAN never dropped recently; after drops it
   requires `switchBackDelay × 2^(drops−1)` (≤ 5 min) of stability.
-* Reconnect back-off: BT 2 s → 60 s, LAN 1 s → 30 s, ±20 % jitter, reset by real
-  events (adapter on, phone ACL connected, DNS-SD found or re-announced, network
-  changed, user). A link that lived ≥ 30 s reconnects after ~1 s.
+* Reconnect delays normally grow from 2 s to 60 s for Bluetooth and 1 s to 30 s
+  for LAN, with ±20 % jitter. A Bluetooth connection notification can advance
+  an idle retry but preserves the failure count. In Auto mode, three unanswered
+  Bluetooth handshakes raise the cap to 10 min until a session recovers.
 * LAN candidates are ranked: the addresses the phone currently reports in
   `transport.info` (its complete list; anything it no longer reports is dropped
   at once), the endpoint that last reached Up (this run, then the last three
@@ -104,8 +105,9 @@ compiled into the product.
 * Heartbeats: 15 s while media plays (LAN primary), 60 s idle and on a
   Bluetooth primary, 120 s on a LAN secondary. A Bluetooth standby carries no
   traffic at all (no sniff-mode exits that disturb LE Audio on the PC); it is
-  probed when it takes over. While LAN is up, Bluetooth reconnects back off up
-  to 10 min (each attempt pages the phone); losing LAN resets that.
+  probed when it takes over. While LAN is up, three failed Bluetooth dials in
+  a row [pause standby attempts](bluetooth.md#reconnection-triggers-event-driven).
+  Losing the working LAN link allows an immediate fallback attempt.
 
 ## Desktop lyrics and taskbar widget (host)
 

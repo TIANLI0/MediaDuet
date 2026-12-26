@@ -15,6 +15,7 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import app.mediaduet.link.TransportStream
 import app.mediaduet.protocol.LanEndpoint
@@ -28,8 +29,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.net.Inet4Address
 import java.net.NetworkInterface
-
-enum class BluetoothListenState { UNSUPPORTED, NO_PERMISSION, OFF, LISTENING, ERROR }
 
 data class TransportState(
     val bluetooth: BluetoothListenState = BluetoothListenState.OFF,
@@ -59,7 +58,7 @@ class TransportController(
     private val onLanChanged: () -> Unit,
 ) {
     private val tcp = TcpServer(onAccept)
-    private val rfcomm = RfcommServer(onAccept)
+    private val rfcommServer = RfcommServer(onAccept)
     private val nsd = NsdAdvertiser(context)
     private val cm = context.getSystemService(ConnectivityManager::class.java)
     private val btManager = context.getSystemService(BluetoothManager::class.java)
@@ -77,6 +76,26 @@ class TransportController(
 
     private val _state = MutableStateFlow(TransportState())
     val state: StateFlow<TransportState> = _state
+    private val rfcomm = RfcommListener(
+        scope = scope,
+        unavailable = {
+            val adapter = btManager?.adapter
+            when {
+                adapter == null -> BluetoothListenState.UNSUPPORTED
+                !hasBluetoothPermission() -> BluetoothListenState.NO_PERMISSION
+                !adapter.isEnabled -> BluetoothListenState.OFF
+                else -> null
+            }
+        },
+        open = { onFailure -> rfcommServer.open(checkNotNull(btManager?.adapter), onFailure) },
+        publish = { newState ->
+            val changed = _state.value.bluetooth != newState
+            _state.update { it.copy(bluetooth = newState) }
+            // btName in transport.info depends on Bluetooth state and permission.
+            if (changed) onLanChanged()
+        },
+        nowMs = SystemClock::elapsedRealtime,
+    )
 
     private var started = false
     private var lanRefreshJob: Job? = null
@@ -101,8 +120,10 @@ class TransportController(
     fun start() {
         if (started) return
         started = true
+        // The Bluetooth stack can send this protected action from a separate system UID.
+        // Only use it as a hint and read the actual adapter state on every refresh.
         ContextCompat.registerReceiver(
-            context, btReceiver, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED,
+            context, btReceiver, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED), ContextCompat.RECEIVER_EXPORTED,
         )
         try {
             val request = NetworkRequest.Builder()
@@ -218,30 +239,7 @@ class TransportController(
 
     @Synchronized
     private fun refreshBluetooth() {
-        if (!started) return
-        val adapter = btManager?.adapter
-        val newState = when {
-            adapter == null -> BluetoothListenState.UNSUPPORTED
-            !hasBluetoothPermission() -> BluetoothListenState.NO_PERMISSION
-            else -> try {
-                if (adapter.isEnabled) {
-                    rfcomm.start(adapter)
-                    BluetoothListenState.LISTENING
-                } else {
-                    BluetoothListenState.OFF
-                }
-            } catch (e: SecurityException) {
-                BluetoothListenState.NO_PERMISSION
-            } catch (e: Exception) {
-                MdLog.w(TAG, "RFCOMM listen failed", e)
-                BluetoothListenState.ERROR
-            }
-        }
-        if (newState != BluetoothListenState.LISTENING) rfcomm.stop()
-        val changed = _state.value.bluetooth != newState
-        _state.update { it.copy(bluetooth = newState) }
-        // btName in transport.info depends on Bluetooth state and permission.
-        if (changed) onLanChanged()
+        if (started) rfcomm.refresh()
     }
 
     private fun scheduleLanRefresh() {

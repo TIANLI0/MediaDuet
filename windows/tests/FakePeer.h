@@ -338,6 +338,7 @@ class FakeFactory : public link::ITransportFactory {
 public:
     FakeFactory(ManualScheduler& s, FakeServer& srv) : s_(s), srv_(srv) {}
     bool btReachable = true;
+    bool btSilent = false; // RFCOMM accepts the socket, but the app never answers.
     bool lanReachable = true;
     int64_t btDelayMs = 300;
     int64_t lanDelayMs = 50;
@@ -346,9 +347,10 @@ public:
     void connectBluetooth(const link::PeerRecord&, Done done) override {
         ++btAttempts;
         bool ok = btReachable;
-        s_.schedule(btDelayMs, [this, ok, done] {
-            if (ok) done(srv_.accept(link::TransportKind::Bluetooth), "");
-            else done(nullptr, "bt unreachable");
+        s_.schedule(btDelayMs, [this, ok, silent = btSilent, done] {
+            if (!ok) done(nullptr, "bt unreachable");
+            else if (silent) done(std::make_shared<FakeTransport>(s_, link::TransportKind::Bluetooth, nullptr), "");
+            else done(srv_.accept(link::TransportKind::Bluetooth), "");
         });
     }
     // Per-host LAN behaviour (default: lanReachable ? "ok" : "refuse"). "silent" accepts

@@ -57,6 +57,10 @@ struct World {
         if (autoStart) start();
     }
     void start() { cm->setPeers({peer}); }
+    void bluetoothRisingEdge() {
+        cm->onPeerBluetoothPresence(peer.id, false);
+        cm->onPeerBluetoothPresence(peer.id, true);
+    }
     std::optional<TransportKind> primary() { return cm->status().primary; }
 };
 
@@ -207,7 +211,7 @@ TEST_CASE("LAN-only mode never touches Bluetooth; Bluetooth-only never touches L
     CHECK(bt.primary() == TransportKind::Bluetooth);
 }
 
-TEST_CASE("reconnect back-off grows exponentially and is reset by presence events") {
+TEST_CASE("Bluetooth presence can expedite an idle retry when the phone returns") {
     World w(link::ConnMode::BluetoothOnly, true, false);
     w.fac.btReachable = false;
     w.start();
@@ -220,6 +224,102 @@ TEST_CASE("reconnect back-off grows exponentially and is reset by presence event
     w.cm->onPeerBluetoothPresence(w.srv.info.id, true);
     w.s.advance(500);
     CHECK(w.fac.btAttempts == before + 1);
+    CHECK(w.primary() == TransportKind::Bluetooth);
+}
+
+TEST_CASE("Bluetooth presence caused by our own dial cannot defeat back-off while the phone sleeps") {
+    World w(link::ConnMode::Auto, true, false);
+    w.fac.btDelayMs = 3'000;
+    w.start();
+    w.s.advance(60'000);
+    REQUIRE(w.primary() == TransportKind::Lan);
+    REQUIRE(w.cm->status().secondary == TransportKind::Bluetooth);
+
+    // Lose Wi-Fi and the standby. The radio still accepts RFCOMM, the app is asleep.
+    w.fac.lanReachable = false;
+    w.fac.btSilent = true;
+    w.srv.kill(TransportKind::Lan);
+    w.srv.kill(TransportKind::Bluetooth);
+    int before = w.fac.btAttempts;
+    int seen = before;
+    for (int second = 0; second < 129 * 60; ++second) {
+        w.s.advance(1'000);
+        if (w.fac.btAttempts != seen) {
+            seen = w.fac.btAttempts;
+            w.bluetoothRisingEdge(); // Windows reports Connected before the application handshake.
+        }
+    }
+    CHECK_FALSE(w.cm->isUp());
+    CHECK(w.fac.btAttempts - before >= 10); // keep probing, even without any wake signal
+    CHECK(w.fac.btAttempts - before <= 25);
+
+    // The app wakes up and advertises LAN again during a long Bluetooth retry.
+    w.fac.lanReachable = true;
+    w.fac.btSilent = false;
+    w.cm->onLanEndpoint(w.peer.id, {"192.0.2.10", 47321, "mdns"}, true);
+    w.s.advance(500);
+    CHECK(w.primary() == TransportKind::Lan);
+    w.s.advance(4'000);
+    CHECK(w.cm->status().secondary == TransportKind::Bluetooth);
+}
+
+TEST_CASE("Bluetooth presence during handshakes or just after failure cannot create a retry loop") {
+    World w(link::ConnMode::Auto, false, false);
+    w.fac.btSilent = true;
+    w.start();
+    // Repeated disconnect / connect notifications, including ones delayed past socket close.
+    for (int i = 0; i < 30 * 60; ++i) {
+        w.s.advance(1'000);
+        w.bluetoothRisingEdge();
+    }
+    CHECK(w.fac.btAttempts <= 18);
+    CHECK_FALSE(w.cm->isUp());
+
+    // If even the socket stops opening, keep the existing slow back-off.
+    w.fac.btReachable = false;
+    int before = w.fac.btAttempts;
+    w.s.advance(60 * 60'000);
+    CHECK(w.fac.btAttempts - before <= 8);
+    CHECK(w.fac.btAttempts > before);
+}
+
+TEST_CASE("Bluetooth can reconnect immediately during a long sleep back-off") {
+    World w(link::ConnMode::Auto, false, false);
+    w.fac.btSilent = true;
+    w.start();
+    w.s.advance(10 * 60'000);
+    if (w.cm->status().state == link::LinkStatus::State::Connecting) w.s.advance(11'000);
+    REQUIRE(w.cm->status().state == link::LinkStatus::State::Disconnected);
+    int before = w.fac.btAttempts;
+    w.fac.btSilent = false;
+    SUBCASE("explicit connect") { w.cm->connectNow(w.peer.id); }
+    SUBCASE("radio restored") {
+        w.cm->onBluetoothRadio(false);
+        w.cm->onBluetoothRadio(true);
+    }
+    SUBCASE("switch to Bluetooth only") { w.cm->setMode(link::ConnMode::BluetoothOnly); }
+    SUBCASE("phone comes back while idle") { w.bluetoothRisingEdge(); }
+    w.s.advance(500);
+    CHECK(w.fac.btAttempts == before + 1);
+    REQUIRE(w.primary() == TransportKind::Bluetooth);
+
+    // A stable session clears the old failures even if presence expedited it.
+    w.s.advance(31'000);
+    w.srv.kill(TransportKind::Bluetooth);
+    w.s.advance(3'000);
+    CHECK(w.primary() == TransportKind::Bluetooth);
+    CHECK(w.fac.btAttempts == before + 2);
+}
+
+TEST_CASE("Bluetooth-only mode keeps short probes when the app stops answering") {
+    World w(link::ConnMode::BluetoothOnly, false, false);
+    w.fac.btSilent = true;
+    w.start();
+    w.s.advance(30 * 60'000);
+    CHECK(w.fac.btAttempts >= 22);
+    CHECK(w.fac.btAttempts <= 36);
+    w.fac.btSilent = false;
+    w.s.advance(85'000); // One outstanding handshake, a 60 s wait + 20% jitter, then a dial.
     CHECK(w.primary() == TransportKind::Bluetooth);
 }
 
@@ -238,6 +338,7 @@ TEST_CASE("revoked pairing stops reconnecting") {
     w.s.advance(1000);
     CHECK(w.rec.revoked == 1);
     int attempts = w.fac.btAttempts;
+    w.bluetoothRisingEdge();
     w.s.advance(300'000);
     CHECK(w.fac.btAttempts == attempts);
     CHECK(w.rec.ups == 0);
@@ -248,6 +349,7 @@ TEST_CASE("user disconnect stays disconnected until reconnect is requested") {
     w.s.advance(1000);
     REQUIRE(w.cm->isUp());
     w.cm->disconnect(w.srv.info.id);
+    w.bluetoothRisingEdge();
     w.s.advance(60'000);
     CHECK_FALSE(w.cm->isUp());
     w.cm->connectNow(w.srv.info.id);
@@ -542,14 +644,13 @@ TEST_CASE("a silent Bluetooth standby that stopped answering is dropped once it 
     CHECK_FALSE(w.cm->isUp());
 }
 
-TEST_CASE("Bluetooth retries rarely while LAN carries the link, and at once when LAN is lost") {
+TEST_CASE("Repeated failed Bluetooth dials pause on a healthy LAN until fallback is needed") {
     World w(link::ConnMode::Auto, true, false);
     w.fac.btReachable = false;
     w.start();
     w.s.advance(30 * 60'000);
     REQUIRE(w.primary() == TransportKind::Lan);
-    // 2, 4, ... 512 s, then every 10 min (about 35 attempts with the 60 s cap).
-    CHECK(w.fac.btAttempts <= 14);
+    CHECK(w.fac.btAttempts == 3);
     int before = w.fac.btAttempts;
     w.fac.btReachable = true;
     w.fac.lanReachable = false;
@@ -557,6 +658,36 @@ TEST_CASE("Bluetooth retries rarely while LAN carries the link, and at once when
     w.s.advance(500);
     CHECK(w.fac.btAttempts == before + 1);
     CHECK(w.primary() == TransportKind::Bluetooth);
+}
+
+TEST_CASE("A returning LAN stops repeated Bluetooth prompts even with ACL notifications") {
+    World w(link::ConnMode::Auto, true, false);
+    w.fac.lanReachable = false;
+    w.fac.btReachable = false;
+    w.fac.btDelayMs = 15'000; // Windows cancels a secure dial while the pairing dialog is still open.
+    w.start();
+    w.s.advance(5'000);
+    w.fac.lanReachable = true;
+    w.cm->onNetworkChanged();
+    w.s.advance(1'000);
+    REQUIRE(w.primary() == TransportKind::Lan);
+    for (int i = 0; i < 80; ++i) {
+        w.s.advance(30'000);
+        w.bluetoothRisingEdge();
+    }
+    REQUIRE(w.fac.btAttempts == 3);
+    REQUIRE(w.primary() == TransportKind::Lan);
+    w.fac.btReachable = true;
+    w.fac.btDelayMs = 300;
+    SUBCASE("manual reconnect") { w.cm->connectNow(w.peer.id); }
+    SUBCASE("radio restored") {
+        w.cm->onBluetoothRadio(false);
+        w.cm->onBluetoothRadio(true);
+    }
+    SUBCASE("Bluetooth only") { w.cm->setMode(link::ConnMode::BluetoothOnly); }
+    w.s.advance(1'000);
+    CHECK(w.fac.btAttempts == 4);
+    CHECK((w.cm->status().secondary == TransportKind::Bluetooth || w.primary() == TransportKind::Bluetooth));
 }
 
 TEST_CASE("clock sync: pongs with the phone's clock map its snapshot times to ours") {

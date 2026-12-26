@@ -8,6 +8,7 @@
 
 #include <winrt/Windows.Devices.Bluetooth.Rfcomm.h>
 #include <winrt/Windows.Devices.Bluetooth.h>
+#include <winrt/Windows.Devices.Enumeration.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Networking.Sockets.h>
@@ -35,6 +36,13 @@ void connectRfcomm(IScheduler& sched, uint64_t btAddress, link::ITransportFactor
             auto dev = co_await BluetoothDevice::FromBluetoothAddressAsync(addr);
             if (!dev) {
                 fail("Bluetooth device not found (not paired with Windows?)");
+                co_return;
+            }
+            // A saved MediaDuet address can outlive the Windows bond. Do not
+            // start service discovery or open a secure socket for an unpaired phone.
+            auto info = dev.DeviceInformation();
+            if (!info || !info.Pairing().IsPaired()) {
+                fail("Bluetooth device is not paired with Windows");
                 co_return;
             }
             auto sid = RfcommServiceId::FromUuid(rfcommServiceGuid());

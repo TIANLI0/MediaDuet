@@ -10,14 +10,14 @@ audio.
 
 | Component | Version |
 |-----------|---------|
-| Android Gradle Plugin | 9.4.1 (built-in Kotlin) |
+| Android Gradle Plugin | 9.5.3 (built-in Kotlin) |
 | Kotlin / Compose compiler plugin | 2.4.21 |
-| Gradle (wrapper) | 9.8.1 |
-| Compose BOM | 2026.09.00 (UI 1.12.1, Material3 1.4.0) |
-| Liquid glass | `io.github.kyant0:backdrop:2.0.1` + `io.github.kyant0:shapes:1.2.1` (Apache-2.0) |
-| kotlinx.coroutines / serialization-json | 1.11.0 / 1.11.0 |
-| compileSdk = targetSdk | 37 (Android 17), minSdk 29 (Android 10) |
-| JDK for Gradle | 21 (JDK 25 also works with Gradle 9.8; CI should use 21) |
+| Gradle (wrapper) | 9.9.4 |
+| Compose BOM | 2026.12.00 (UI 1.13.1, Material3 1.5.0) |
+| Liquid glass | `io.github.kyant0:backdrop:2.0.2` + `io.github.kyant0:shapes:1.2.1` (Apache-2.0) |
+| kotlinx.coroutines / serialization-json | 1.11.0 / 1.13.0 |
+| compileSdk / targetSdk | 37.2 / 37 (Android 17), minSdk 29 (Android 10) |
+| JDK for Gradle | 21 (JDK 25 also works with Gradle 9.9; CI should use 21) |
 
 ## Project layout
 

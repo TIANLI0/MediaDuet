@@ -102,8 +102,8 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools
-      - name: Install SDK 37
-        run: sdkmanager "platforms;android-37.0" "build-tools;37.0.0"
+      - name: Install SDK 37.2
+        run: sdkmanager "platforms;android-37.2" "build-tools;37.0.0"
       - uses: gradle/actions/setup-gradle@v4
       - name: Signing key
         env:

@@ -18,8 +18,8 @@ Requirements: Visual Studio 2022 17.x or Visual Studio 2026 with the *WinUI appl
 | Microsoft.WindowsAppSDK.Foundation | 2.3.12 |
 | Microsoft.WindowsAppSDK.InteractiveExperiences | 2.1.9 |
 | Microsoft.WindowsAppSDK.WinUI | 2.3.9 |
-| Microsoft.Windows.CppWinRT | 3.0.260818.1 |
-| Microsoft.Windows.SDK.BuildTools | 10.0.28000.2705 |
+| Microsoft.Windows.CppWinRT | 3.1.261203.4 |
+| Microsoft.Windows.SDK.BuildTools | 10.0.28000.3231 |
 | Microsoft.Windows.ImplementationLibrary | 1.0.260126.7 |
 | Microsoft.WindowsAppSDK.Runtime | 2.5.1 |
 

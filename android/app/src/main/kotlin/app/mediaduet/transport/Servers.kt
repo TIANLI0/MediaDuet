@@ -7,6 +7,7 @@ import android.bluetooth.BluetoothSocket
 import app.mediaduet.link.TransportKind
 import app.mediaduet.link.TransportStream
 import app.mediaduet.util.MdLog
+import java.io.Closeable
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.BindException
@@ -80,41 +81,31 @@ class RfcommTransportStream(private val socket: BluetoothSocket) : TransportStre
 }
 
 /** RFCOMM listener registered with the SDP record "MediaDuet" (secure, requires a bond). */
-class RfcommServer(private val onAccept: (TransportStream) -> Unit) {
-    @Volatile private var server: BluetoothServerSocket? = null
-
-    val isRunning: Boolean get() = server != null
-
+internal class RfcommServer(private val onAccept: (TransportStream) -> Unit) {
     /** Caller must have verified BLUETOOTH_CONNECT and that the adapter is enabled. */
     @SuppressLint("MissingPermission")
-    @Synchronized
-    fun start(adapter: BluetoothAdapter) {
-        if (server != null) return
+    fun open(adapter: BluetoothAdapter, onFailure: (Closeable, Exception) -> Unit): BluetoothServerSocket {
         val s = adapter.listenUsingRfcommWithServiceRecord(SERVICE_NAME, SERVICE_UUID)
-        server = s
-        Thread({ acceptLoop(s) }, "MD-RfcommAccept").apply { isDaemon = true }.start()
+        Thread({ acceptLoop(s, onFailure) }, "MD-RfcommAccept").apply { isDaemon = true }.start()
         MdLog.i(TAG, "RFCOMM server listening ($SERVICE_UUID)")
+        return s
     }
 
-    private fun acceptLoop(s: BluetoothServerSocket) {
+    private fun acceptLoop(s: BluetoothServerSocket, onFailure: (Closeable, Exception) -> Unit) {
         while (true) {
-            try {
-                val socket = s.accept()
-                onAccept(RfcommTransportStream(socket))
+            val socket = try {
+                s.accept()
             } catch (e: Exception) {
-                // accept() throws when the adapter turns off or the server socket is closed.
-                MdLog.i(TAG, "RFCOMM accept loop ended: ${e.message}")
-                synchronized(this) { if (server === s) server = null }
-                runCatching { s.close() }
+                onFailure(s, e)
                 return
             }
+            try {
+                onAccept(RfcommTransportStream(socket))
+            } catch (e: Exception) {
+                runCatching { socket.close() }
+                MdLog.w(TAG, "Could not accept RFCOMM client", e)
+            }
         }
-    }
-
-    @Synchronized
-    fun stop() {
-        runCatching { server?.close() }
-        server = null
     }
 
     companion object {
